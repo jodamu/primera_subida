@@ -73,13 +73,13 @@ function authenticated_user_id(): int
     return (int) $_SESSION['user']['id'];
 }
 
-function render_page(string $page, array $data = []): void
+function render_page(string $page, array $viewData = []): void
 {
     $currentUser = $_SESSION['user'] ?? null;
     $flash = $_SESSION['flash'] ?? null;
     $cspNonce = $GLOBALS['cspNonce'];
     unset($_SESSION['flash']);
-    extract($data, EXTR_SKIP);
+    extract($viewData, EXTR_SKIP);
     $contentView = __DIR__ . '/app/Views/' . $page . '.php';
     require __DIR__ . '/app/Views/layout.php';
 }

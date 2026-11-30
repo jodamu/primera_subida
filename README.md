@@ -171,6 +171,10 @@ Para validar en una base de pruebas, guarda una cuota objetivo y registra un pag
 
 La aplicación usa AdminLTE 4 con Bootstrap 5 e iconos Bootstrap, con versiones fijadas y atributos de integridad para los recursos CDN. La política CSP permite esos recursos de `cdn.jsdelivr.net`; Composer no requiere paquetes adicionales porque AdminLTE es una dependencia de interfaz, no de PHP. Al subir cambios, conserva `index.php`, `app/Views/layout.php` y `assets/app.css` juntos para que funcionen la navegación adaptable, los estilos y la política CSP.
 
+El panel usa un tema claro explícito para evitar que el modo oscuro automático de AdminLTE mezcle fondos oscuros con tarjetas claras. Incluye indicadores de ingresos/gastos/balance, gráficos en dos columnas en escritorio y una columna en móvil, estados vacíos y acceso a nuevos movimientos. Sube también `app/Views/dashboard.php` y recarga sin caché (Ctrl+F5). No requiere migraciones adicionales.
+
+La corrección del renderizador en `index.php` permite recibir el bloque `data` de Presupuestos, Metas y Categorías sin que colisione con el argumento interno. Después de subirlo, comprueba esas tres pantallas en espacios personales y familiares: deben mostrar el espacio y formularios según los permisos, sin avisos de claves inexistentes.
+
 ## Fase 8: categorías, monedas, adjuntos y demostración
 
 Las migraciones `007_custom_categories.sql` y `008_currency_attachments_notifications_demo.sql` añaden categorías por espacio, tasas manuales, metadatos de adjuntos, el indicador de hogar demo y nuevos tipos de notificaciones. No vuelvas a ejecutar manualmente migraciones registradas.

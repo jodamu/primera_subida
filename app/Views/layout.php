@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="es-CO">
+<html lang="es-CO" data-bs-theme="light" data-lte-color-mode="off">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,10 +32,10 @@ $currentPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $isCurrentRoute = static fn (string $route): bool => $currentPath === $route
     || ($route !== '/' && str_starts_with($currentPath, $route . '/'));
 ?>
-<body class="<?= !empty($currentUser) ? 'layout-fixed sidebar-expand-lg bg-body-tertiary' : 'public-layout' ?>">
+<body class="<?= !empty($currentUser) ? 'layout-fixed sidebar-expand-lg finance-app' : 'public-layout' ?>">
   <?php if (!empty($currentUser)): ?>
     <div class="app-wrapper">
-      <nav class="app-header navbar navbar-expand bg-body" aria-label="Barra superior">
+      <nav class="app-header navbar navbar-expand" aria-label="Barra superior">
         <div class="container-fluid">
           <ul class="navbar-nav">
             <li class="nav-item">
@@ -44,8 +44,9 @@ $isCurrentRoute = static fn (string $route): bool => $currentPath === $route
               </a>
             </li>
           </ul>
+          <span class="header-location"><?= e($title ?? 'Mi Finanzas') ?></span>
           <div class="navbar-nav ms-auto align-items-center">
-            <span class="nav-item d-none d-sm-flex align-items-center px-3 text-secondary">Hola, <?= e($currentUser['name']) ?></span>
+            <span class="header-user d-none d-sm-flex"><i class="bi bi-person-circle" aria-hidden="true"></i><?= e($currentUser['name']) ?></span>
             <div class="nav-item">
               <form method="post" action="/logout" class="mb-0">
                 <input type="hidden" name="_csrf" value="<?= e(\App\Security\Csrf::token()) ?>">
