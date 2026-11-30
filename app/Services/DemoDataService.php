@@ -105,7 +105,7 @@ final class DemoDataService
     {
         $space = 'household:' . $householdId;
         $start = date('Y-m-d', strtotime('-60 days'));
-        $type = (int) $this->db->query('SELECT id FROM account_types ORDER BY id LIMIT 1')->fetchColumn();
+        $type = (int) $this->db->query('SELECT id FROM account_types WHERE is_active = 1 ORDER BY id LIMIT 1')->fetchColumn();
         if ($type < 1) {
             throw new DomainException('No hay tipos de cuenta disponibles.');
         }
@@ -181,6 +181,7 @@ final class DemoDataService
         $this->planning->addGoalEntry($userId, [
             'space' => $space, 'goal_id' => (int) $goal->fetchColumn(), 'direction' => 'contribution',
             'amount' => '250000', 'effective_date' => date('Y-m-d'), 'description' => 'Demo · Primer ahorro',
+            'idempotency_key' => $this->key(),
         ]);
         $this->recurring->create($userId, [
             'account_id' => $cop, 'operation_type' => 'expense', 'category_id' => (int) $expenseIds[0],

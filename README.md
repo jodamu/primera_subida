@@ -4,7 +4,7 @@ Aplicación web en PHP 8.3 y MySQL 8 para organizar finanzas personales y del ho
 
 ## Requisitos
 
-- PHP 8.3 o superior con `pdo_mysql`, `mbstring` y `openssl`.
+- PHP 8.3 o superior con `pdo_mysql`, `mbstring`, `openssl` y `fileinfo`.
 - MySQL 8.0.16 o superior (para que se apliquen las restricciones `CHECK`).
 - Composer 2.
 - Apache con `mod_rewrite` y `AllowOverride All`, o una configuración equivalente.
@@ -171,6 +171,67 @@ Para validar en una base de pruebas, guarda una cuota objetivo y registra un pag
 
 La aplicación usa AdminLTE 4 con Bootstrap 5 e iconos Bootstrap, con versiones fijadas y atributos de integridad para los recursos CDN. La política CSP permite esos recursos de `cdn.jsdelivr.net`; Composer no requiere paquetes adicionales porque AdminLTE es una dependencia de interfaz, no de PHP. Al subir cambios, conserva `index.php`, `app/Views/layout.php` y `assets/app.css` juntos para que funcionen la navegación adaptable, los estilos y la política CSP.
 
+## Fase 8: categorías, monedas, adjuntos y demostración
+
+Las migraciones `007_custom_categories.sql` y `008_currency_attachments_notifications_demo.sql` añaden categorías por espacio, tasas manuales, metadatos de adjuntos, el indicador de hogar demo y nuevos tipos de notificaciones. No vuelvas a ejecutar manualmente migraciones registradas.
+
+- **Categorías** (`/categories`): crear, renombrar, archivar y reactivar categorías propias. Las globales siguen disponibles; una categoría personal no puede usarse en otro espacio. En hogares solo propietarios y administradores gestionan categorías.
+- **Monedas y tasas** (`/currencies`): las cuentas nuevas pueden usar COP, USD o EUR. Las transferencias exigen el mismo espacio y, entre monedas distintas, el importe recibido en destino. No se convierte automáticamente ni se registra un ingreso/gasto por cambiar de moneda. Las anulaciones compensan el importe original de cada cuenta.
+- **Informes y panel**: informes, tendencias, presupuestos y proyección trabajan en COP; las compras con deuda e intereses en COP siguen incluidos en informes y presupuestos. Los saldos USD/EUR aparecen separados y su equivalente en COP es informativo, según la tasa manual; no se suma al informe ni representa una cotización oficial.
+- **Adjuntos**: desde el historial de movimientos se pueden subir hasta cinco PDF/JPG/PNG/WebP por operación, de 1 byte a 5 MB cada uno. Se valida el tipo con Fileinfo; solo el propietario personal o miembros activos del hogar pueden acceder. La eliminación es lógica: impide descargar el adjunto, pero conserva el archivo en almacenamiento hasta su limpieza administrativa.
+- **Correos**: al activar recordatorios en Configuración se incluyen presupuestos, metas, fechas de pago de tarjetas y próximas recurrencias. El resumen de la semana anterior se envía una vez por semana y destinatario/espacio, en la primera ejecución del cron desde el lunes según la zona horaria del espacio (con recuperación si el lunes no se ejecutó). Los destinatarios deben tener correo verificado. Los avisos de tarjeta señalan el día configurado, no una factura oficial ni una confirmación de pago.
+- **Demostración**: Configuración permite crear un hogar aislado con cuentas, categorías, movimientos, transferencias, tarjeta, presupuesto, meta con aporte y recurrencia. Su creador, mientras mantenga rol propietario/administrador, puede eliminarlo con confirmación; también se borran los movimientos y archivos de ese hogar. Nunca uses ese espacio para datos reales. `DEMO_DATA_ENABLED=0` desactiva nuevas demostraciones sin impedir eliminar una existente; por defecto está habilitado.
+
+### Subida y verificación en el servidor
+
+Primero genera un respaldo completo de MySQL desde el hosting y conserva también `storage/attachments` si ya contiene archivos. El respaldo JSON financiero no incluye adjuntos ni tasas manuales; no sustituye al respaldo completo de base de datos y almacenamiento.
+
+Sube el código sin sobrescribir `.env` ni `storage`. Si `composer.lock` fue actualizado en el servidor para resolver Symfony Mailer, conserva esa copia y sincronízala con el proyecto antes de reemplazarla. Ejecuta como el usuario propietario del sitio, **no como root**. Si Composer indica permisos incorrectos, un administrador debe corregir la propiedad de los archivos afectados; no uses permisos `777`.
+
+En SSH, ejecuta cada bloque solo si el anterior termina sin errores:
+
+```sh
+cd /home/jodamuover-finanzas/htdocs/finanzas.jodamuover.com
+composer install --no-dev --optimize-autoloader
+composer check-platform-reqs
+```
+
+```sh
+php -l index.php
+find app bin config -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+```
+
+```sh
+php bin/migrate.php
+php bin/check-install.php
+```
+
+El chequeo debe mostrar `[OK]` para Fileinfo, Mbstring y migraciones 007/008. Si una migración falla, detente: los `ALTER TABLE` pueden quedar aplicados parcialmente y no deben repetirse a ciegas.
+
+Para adjuntos, el usuario PHP debe poder crear/escribir `storage/attachments` (directorio `750`, archivos `640`, con propietario/grupo apropiados). Mantén `upload_max_filesize` en al menos `8M` y `post_max_size` en al menos `10M`, como requiere la restauración JSON. Revisa también el límite del servidor web. Si se supera el límite total de POST, PHP puede descartar el formulario completo.
+
+En Apache se bloquea `storage` mediante `.htaccess`. **Nginx no interpreta `.htaccess`**: antes de habilitar subidas, configura con el administrador el bloqueo web de `storage`, `app`, `bin`, `config`, `database`, `vendor`, pruebas, archivos ocultos y manifiestos. Verifica que una URL directa de un archivo almacenado devuelva 403/404 incluso con sesión; la descarga debe pasar exclusivamente por `/attachments/download`.
+
+Con SMTP configurado, conserva una sola tarea diaria como usuario del sitio; también atiende el resumen semanal, no necesita un segundo cron:
+
+```cron
+0 8 * * * cd /home/jodamuover-finanzas/htdocs/finanzas.jodamuover.com && /usr/bin/php bin/send-reminders.php
+```
+
+Confirma la ruta de PHP con `command -v php` y usa el binario 8.3+ correspondiente al sitio. La hora del cron depende del servidor; los períodos se calculan con la zona horaria de cada espacio. Conserva la salida y errores en el sistema de registros del hosting, sin exponerlos por web.
+
+### Prueba funcional con datos ficticios
+
+1. En **Configuración → Crear datos de demostración**, crea el hogar y selecciónalo en Inicio. Sus saldos iniciales tras los movimientos de ejemplo deben ser **4.605.000,00 COP**, **550,00 USD** y **245,00 EUR**; la tarjeta debe adeudar **450.000,00 COP** y la meta acumular **250.000,00 COP**. El saldo COP presupone las tres categorías globales de gasto instaladas. Los gastos/ingresos mensuales dependen de las fechas del mes seleccionado.
+2. Con las tasas demo (USD 4.000; EUR 4.400), los equivalentes deben ser **2.200.000,00 COP** y **1.078.000,00 COP**, sin sumarse a los informes. Cambia la tasa y confirma que no cambian los saldos originales.
+3. Anula la compra demo de dólares: debe devolver 400.000 COP al origen y quitar 100 USD al destino, una sola vez. No debe contarse como ingreso/gasto en el informe.
+4. Crea y archiva una categoría del hogar; confirma que deja de ofrecerse para nuevos movimientos sin borrar el historial. Prueba que no se pueda usar desde una cuenta personal.
+5. Sube y descarga un PDF/imagen de prueba; rechaza un archivo mayor de 5 MB, un tipo no permitido y un sexto adjunto activo. Al eliminar uno, la descarga anterior debe dejar de funcionar. Prueba acceso desde una sesión sin permisos y sin sesión.
+6. Activa recordatorios solo en un espacio de pruebas con correo verificado y SMTP. Ejecuta `php bin/send-reminders.php` dos veces: la segunda no debe repetir avisos ya enviados. Comprueba el período semanal indicado y los vencimientos.
+7. Elimina la demostración y confirma que desaparecen su hogar, cuentas, movimientos y adjuntos, conservando todos los datos de otros espacios. Vuelve a crearla para verificar que no quedan referencias que bloqueen el proceso.
+
+No se han ejecutado estas pruebas PHP/MySQL localmente: requieren el hosting o un entorno de pruebas con PHP 8.3 y MySQL 8.
+
 ## Página pública e indexación
 
 La ruta `/` muestra una página pública en español para buscadores y visitantes. Las rutas de inicio de sesión, registro, invitaciones y la aplicación autenticada usan `noindex, nofollow`. `robots.txt` publica el sitemap, que contiene únicamente la página pública. El marcado estructurado describe la aplicación sin atribuirle módulos que aún no están disponibles.
@@ -188,6 +249,8 @@ composer install
 composer test
 ```
 
+Las pruebas nuevas de aislamiento de categorías se pueden ejecutar por separado con `composer test -- --filter CategorySpaceTest`.
+
 No instalar dependencias de desarrollo en producción. No hay PHP ni Composer instalados en el equipo de desarrollo de este proyecto; los comandos de sintaxis, migración y verificación deben ejecutarse en el hosting. La suite PHPUnit debe ejecutarse en un entorno de pruebas con dependencias de desarrollo.
 
 ## Configuración de Apache
@@ -202,4 +265,6 @@ El `.htaccess` enruta las solicitudes al controlador frontal y bloquea el acceso
 - Fase 4: configuración financiera por espacio, presupuestos, metas, importación CSV y recordatorios programados implementados; pendiente subir archivos, aplicar la migración y validar en el hosting.
 - Fase 5: panel de flujo de caja, movimientos recurrentes con confirmación manual, exportación mensual CSV/PDF e información financiera en respaldo JSON; pendiente subir archivos, aplicar la migración y validar en el hosting.
 - Fase 6: proyección estimada de caja, simulación de pago de deudas y alertas internas; implementada sin migración nueva, pendiente validación con datos de prueba en el hosting.
+- Fase 7: cuota objetivo de deudas, tendencias, conciliación y restauración aditiva; requiere migración 006 y validación en el hosting.
+- Fase 8: categorías propias, cuentas COP/USD/EUR y tasas manuales, adjuntos privados, correos ampliados, hogar demo y pulido AdminLTE; requiere migraciones 007/008 y pruebas funcionales en el hosting.
 - Página pública en español con metadatos SEO, sitemap y marcado estructurado; áreas de cuenta excluidas del índice.
