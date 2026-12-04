@@ -22,6 +22,7 @@ final class ReminderService
         private readonly FinancialSettingsRepository $settings,
         private readonly FinancialPlanningRepository $planning,
         private readonly MailService $mail,
+        private readonly ReportService $reports,
     ) {
     }
 
@@ -110,9 +111,103 @@ final class ReminderService
                     );
                 }
             }
+
+            $baseUrl = rtrim((string) app_config('APP_URL', 'https://finanzas.jodamuover.com'), '/');
+            $todayDate = $today->format('Y-m-d');
+
+            foreach ($this->dueLiabilities($space, $today, (int) $settings['reminder_days_before']) as $due) {
+                $body = sprintf(
+                    "La deuda \"%s\" vence el %s.\n\nRevisa el detalle en %s/liabilities?space=%s",
+                    $due['name'],
+                    $due['due_date'],
+                    $baseUrl,
+                    rawurlencode($spaceQuery)
+                );
+                foreach ($recipients as $recipient) {
+                    $sent += $this->sendSafely($space, $recipient, 'liability_due', (int) $due['id'], $due['due_date'], 'Vencimiento de deuda: ' . $due['name'], $body, $failed);
+                }
+            }
+
+            foreach ($this->dueRecurring($space, $todayDate, $lastReminderDate) as $due) {
+                $body = sprintf(
+                    "El movimiento recurrente \"%s\" vence el %s.\n\nRevisa el detalle en %s/recurring?space=%s",
+                    $due['description'],
+                    $due['next_due_date'],
+                    $baseUrl,
+                    rawurlencode($spaceQuery)
+                );
+                foreach ($recipients as $recipient) {
+                    $sent += $this->sendSafely($space, $recipient, 'recurring_due', (int) $due['id'], (string) $due['next_due_date'], 'Movimiento recurrente próximo: ' . $due['description'], $body, $failed);
+                }
+            }
+
+            $weekStart = $today->modify('monday this week');
+            $summary = $this->reports->totalsForSpacePeriod($space, $weekStart->modify('-7 days')->format('Y-m-d'), $weekStart->modify('-1 day')->format('Y-m-d'));
+            $body = sprintf(
+                "Resumen de la semana del %s al %s (solo COP, incluye compras con deuda e intereses).\n\nIngresos: %s COP\nGastos: %s COP\n\nDetalle en %s/?household_id=%s",
+                $weekStart->modify('-7 days')->format('Y-m-d'),
+                $weekStart->modify('-1 day')->format('Y-m-d'),
+                $summary['income_total'],
+                $summary['expense_total'],
+                $baseUrl,
+                rawurlencode($space['scope'] === 'household' ? (string) $space['household_id'] : 'personal')
+            );
+            foreach ($recipients as $recipient) {
+                $sent += $this->sendSafely($space, $recipient, 'weekly_summary', 0, $weekStart->format('Y-m-d'), 'Tu resumen semanal de finanzas', $body, $failed);
+            }
         }
 
         return ['sent' => $sent, 'failed' => $failed];
+    }
+
+    private function spaceWhere(array $space, string $alias): array
+    {
+        if ($space['scope'] === 'personal') {
+            return [$alias . '.scope = "personal" AND ' . $alias . '.owner_user_id = :space_id', (int) $space['owner_user_id']];
+        }
+
+        return [$alias . '.scope = "household" AND ' . $alias . '.household_id = :space_id', (int) $space['household_id']];
+    }
+
+    private function dueLiabilities(array $space, DateTimeImmutable $today, int $daysBefore): array
+    {
+        [$where, $id] = $this->spaceWhere($space, 'l');
+        $statement = $this->db->prepare(
+            'SELECT l.id, l.name, l.payment_due_day FROM liabilities l
+             WHERE ' . $where . ' AND l.status = "active" AND l.payment_due_day IS NOT NULL'
+        );
+        $statement->execute(['space_id' => $id]);
+        $limit = $today->modify('+' . $daysBefore . ' days');
+        $result = [];
+        foreach ($statement->fetchAll() as $row) {
+            $day = (int) $row['payment_due_day'];
+            $due = $today->setDate((int) $today->format('Y'), (int) $today->format('n'), $day);
+            if ($due < $today) {
+                $nextMonth = $today->modify('first day of next month');
+                $due = $nextMonth->setDate(
+                    (int) $nextMonth->format('Y'),
+                    (int) $nextMonth->format('n'),
+                    $day
+                );
+            }
+            if ($due <= $limit) {
+                $result[] = ['id' => $row['id'], 'name' => $row['name'], 'due_date' => $due->format('Y-m-d')];
+            }
+        }
+
+        return $result;
+    }
+
+    private function dueRecurring(array $space, string $from, string $to): array
+    {
+        [$where, $id] = $this->spaceWhere($space, 'r');
+        $statement = $this->db->prepare(
+            'SELECT r.id, r.description, r.next_due_date FROM recurring_movements r
+             WHERE ' . $where . ' AND r.status = "active" AND r.next_due_date BETWEEN :from_date AND :to_date'
+        );
+        $statement->execute(['space_id' => $id, 'from_date' => $from, 'to_date' => $to]);
+
+        return $statement->fetchAll();
     }
 
     private function recipients(array $space): array

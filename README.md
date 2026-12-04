@@ -1,10 +1,10 @@
 # Mi Finanzas
 
-Aplicación web en PHP 8.3 y MySQL 8 para organizar finanzas personales y del hogar. Incluye autenticación, hogares, cuentas y movimientos, deudas y tarjetas, informes mensuales, presupuestos, metas de ahorro, importación CSV y recordatorios.
+Aplicación web en PHP 8.3 y MySQL 8 para organizar finanzas personales y del hogar. Incluye autenticación, hogares, cuentas y movimientos, deudas y tarjetas, informes mensuales, presupuestos, metas de ahorro, importación CSV, conciliación manual, tendencias y restauración aditiva de respaldos.
 
 ## Requisitos
 
-- PHP 8.3 o superior con `pdo_mysql`, `mbstring` y `openssl`.
+- PHP 8.3 o superior con `pdo_mysql`, `mbstring`, `openssl` y `fileinfo`.
 - MySQL 8.0.16 o superior (para que se apliquen las restricciones `CHECK`).
 - Composer 2.
 - Apache con `mod_rewrite` y `AllowOverride All`, o una configuración equivalente.
@@ -131,9 +131,110 @@ php bin/check-install.php
 
 El migrador aplica las migraciones pendientes en orden. Confirma que las fases anteriores aparezcan aplicadas y que `check-install.php` muestre `[OK]` para las fases 3, 4 y 5. Si hay un error, detente y comparte solo el mensaje, sin credenciales ni datos de `.env`; no repitas una migración parcial a ciegas.
 
-El panel de inicio muestra el flujo de caja mensual, gastos por categoría y saldos de cuentas activas, con selector de mes y espacio personal/familiar. Los informes se pueden descargar en CSV compatible con hojas de cálculo o imprimir desde el navegador y guardar como PDF. El respaldo descargable es JSON: incluye tus datos personales y los hogares a los que tienes acceso, pero excluye contraseñas, tokens y secretos de configuración. Guárdalo en un lugar privado; esta versión no restaura automáticamente un respaldo.
+El panel de inicio muestra el flujo de caja mensual, gastos por categoría y saldos de cuentas activas, con selector de mes y espacio personal/familiar. Los informes se pueden descargar en CSV compatible con hojas de cálculo o imprimir desde el navegador y guardar como PDF. El respaldo descargable es JSON: incluye tus datos personales y los hogares a los que tienes acceso, pero excluye contraseñas, tokens y secretos de configuración. Guárdalo en un lugar privado. La restauración aditiva está disponible desde **Planificación → Restaurar respaldo**; permite una vista previa y exige elegir el destino de cada hogar.
 
 Las programaciones recurrentes admiten ingresos y gastos semanales, mensuales o anuales. Al llegar la fecha aparecen como pendientes en `Movimientos recurrentes`; ningún movimiento se agrega a una cuenta ni modifica saldos hasta que pulses **Revisar y confirmar**. No necesitan cron. En meses sin el día programado (por ejemplo, el 31), se usa el último día del mes. Para probar, usa una cuenta y base de pruebas; comprueba el movimiento pendiente antes de confirmarlo y verifica que se registre una sola vez. Pausar una programación no la elimina y su historial confirmado se conserva.
+
+## Fase 6: proyección, plan de deudas y alertas
+
+Esta fase no añade migraciones. Requiere que las migraciones 003, 004 y 005 estén aplicadas para que estén disponibles deudas, presupuestos y movimientos recurrentes. Sube los archivos sin reemplazar `.env`; en SSH ejecuta `php -l index.php`, el lint de PHP descrito arriba y `php bin/check-install.php`. No se necesita volver a ejecutar una migración nueva; `php bin/migrate.php` omitirá las registradas.
+
+- **Proyección** (`/forecast`): suma los saldos actuales de las cuentas activas del espacio elegido y estima 30, 60 y 90 días con los movimientos recurrentes activos. Es solo informativa: no confirma recurrencias ni cambia saldos. Los importes son estimaciones, no incluyen ingresos o gastos no programados, y los movimientos vencidos pueden aparecer como estimados aunque sigan pendientes de confirmación.
+- **Plan de deudas** (`/debt-plan`): permite probar un pago mensual por deuda y estima meses e intereses, con pagos al final del mes y tasa anual dividida entre 12. No guarda el importe ni registra pagos. Si la tasa no está registrada, la simulación supone 0%; confirma tasas, cuotas y condiciones con la entidad. Las tarjetas muestran el próximo día de pago conocido, pero la aplicación no guarda el valor mínimo ni el saldo facturado de cada ciclo.
+- **Alertas en el inicio**: muestra presupuestos que alcanzaron el umbral configurado, movimientos recurrentes próximos o pendientes, y fechas de pago cercanas de tarjetas activas con saldo. Son avisos internos; no se envían correos nuevos ni se conoce si una factura concreta ya fue pagada.
+
+Prueba estas funciones con una base de pruebas: crea una recurrencia y confirma que la proyección la incluya sin cambiar el saldo; compara una deuda sin interés con pagos hipotéticos y luego con una cuota menor que el interés mensual estimado; revisa alertas de un presupuesto que supere su umbral y una recurrencia vencida. No registres cuotas de prueba en una cuenta real.
+
+## Fase 7: seguimiento de deudas, tendencias y herramientas de datos
+
+Antes de subir esta fase, descarga además un respaldo de la base de datos desde el panel del hosting. Sube los archivos nuevos sin reemplazar `.env` y ejecuta por SSH:
+
+```sh
+cd /home/jodamuover-finanzas/htdocs/finanzas.jodamuover.com
+composer install --no-dev --optimize-autoloader
+find app bin config -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+php -l index.php
+php bin/migrate.php
+php bin/check-install.php
+```
+
+La migración `006_phase_seven_financial_tools.sql` añade cuotas objetivo, lotes de conciliación y staging de respaldos. No borra datos existentes. Si la migración falla, detente y comparte solo el error; no la repitas a ciegas si pudo quedar aplicada parcialmente.
+
+- **Cuota objetivo**: se puede guardar en cada deuda activa. Muestra los pagos registrados durante el mes (capital más interés) frente al objetivo. No programa, confirma ni registra pagos nuevos; en deudas familiares solo propietarios y administradores pueden cambiar el objetivo.
+- **Tendencias** (`/trends`): resume ingresos, gastos y balance mes a mes para los últimos 12 meses y los compara con los 12 anteriores, usando la misma clasificación contable que los informes mensuales. El mes en curso puede estar incompleto.
+- **Conciliación manual** (`/reconciliation`): acepta CSV de hasta 2 MB y 1.000 filas. Sugiere coincidencias exactas por cuenta, fecha, dirección e importe; cada decisión requiere confirmación. No crea ni modifica operaciones, movimientos ni saldos.
+- **Restaurar respaldo** (`/backups/restore`): admite archivos JSON de formato 1 o 2, hasta 8 MB y 5.000 filas. Primero muestra una vista previa; cada hogar del respaldo se asigna manualmente al espacio personal, a un hogar administrado o se omite. La restauración usa una transacción, remapea relaciones y agrega solo lo que falta. Nunca borra ni reemplaza registros; si detecta una referencia incompatible, cancela toda la restauración. No importa usuarios ni credenciales.
+
+Para validar en una base de pruebas, guarda una cuota objetivo y registra un pago de prueba para revisar el progreso; compara `/trends` con los informes mensuales de meses con anulaciones e intereses; carga un extracto CSV con una coincidencia y otra fila sin coincidencia, confirma decisiones y verifica que los saldos no cambien; por último, carga un respaldo de prueba, revisa el mapeo y restaura, confirmando que no se duplican datos ni se reemplaza un presupuesto existente. En el panel PHP del hosting configura `upload_max_filesize` en al menos `8M` y `post_max_size` en al menos `10M`. No uses datos financieros reales para probar.
+
+## Interfaz AdminLTE
+
+La aplicación usa AdminLTE 4 con Bootstrap 5 e iconos Bootstrap, con versiones fijadas y atributos de integridad para los recursos CDN. La política CSP permite esos recursos de `cdn.jsdelivr.net`; Composer no requiere paquetes adicionales porque AdminLTE es una dependencia de interfaz, no de PHP. Al subir cambios, conserva `index.php`, `app/Views/layout.php` y `assets/app.css` juntos para que funcionen la navegación adaptable, los estilos y la política CSP.
+
+El panel usa un tema claro explícito para evitar que el modo oscuro automático de AdminLTE mezcle fondos oscuros con tarjetas claras. Incluye indicadores de ingresos/gastos/balance, gráficos en dos columnas en escritorio y una columna en móvil, estados vacíos y acceso a nuevos movimientos. Sube también `app/Views/dashboard.php` y recarga sin caché (Ctrl+F5). No requiere migraciones adicionales.
+
+La corrección del renderizador en `index.php` permite recibir el bloque `data` de Presupuestos, Metas y Categorías sin que colisione con el argumento interno. Después de subirlo, comprueba esas tres pantallas en espacios personales y familiares: deben mostrar el espacio y formularios según los permisos, sin avisos de claves inexistentes.
+
+## Fase 8: categorías, monedas, adjuntos y demostración
+
+Las migraciones `007_custom_categories.sql` y `008_currency_attachments_notifications_demo.sql` añaden categorías por espacio, tasas manuales, metadatos de adjuntos, el indicador de hogar demo y nuevos tipos de notificaciones. No vuelvas a ejecutar manualmente migraciones registradas.
+
+- **Categorías** (`/categories`): crear, renombrar, archivar y reactivar categorías propias. Las globales siguen disponibles; una categoría personal no puede usarse en otro espacio. En hogares solo propietarios y administradores gestionan categorías.
+- **Monedas y tasas** (`/currencies`): las cuentas nuevas pueden usar COP, USD o EUR. Las transferencias exigen el mismo espacio y, entre monedas distintas, el importe recibido en destino. No se convierte automáticamente ni se registra un ingreso/gasto por cambiar de moneda. Las anulaciones compensan el importe original de cada cuenta.
+- **Informes y panel**: informes, tendencias, presupuestos y proyección trabajan en COP; las compras con deuda e intereses en COP siguen incluidos en informes y presupuestos. Los saldos USD/EUR aparecen separados y su equivalente en COP es informativo, según la tasa manual; no se suma al informe ni representa una cotización oficial.
+- **Adjuntos**: desde el historial de movimientos se pueden subir hasta cinco PDF/JPG/PNG/WebP por operación, de 1 byte a 5 MB cada uno. Se valida el tipo con Fileinfo; solo el propietario personal o miembros activos del hogar pueden acceder. La eliminación es lógica: impide descargar el adjunto, pero conserva el archivo en almacenamiento hasta su limpieza administrativa.
+- **Correos**: al activar recordatorios en Configuración se incluyen presupuestos, metas, fechas de pago de tarjetas y próximas recurrencias. El resumen de la semana anterior se envía una vez por semana y destinatario/espacio, en la primera ejecución del cron desde el lunes según la zona horaria del espacio (con recuperación si el lunes no se ejecutó). Los destinatarios deben tener correo verificado. Los avisos de tarjeta señalan el día configurado, no una factura oficial ni una confirmación de pago.
+- **Demostración**: Configuración permite crear un hogar aislado con cuentas, categorías, movimientos, transferencias, tarjeta, presupuesto, meta con aporte y recurrencia. Su creador, mientras mantenga rol propietario/administrador, puede eliminarlo con confirmación; también se borran los movimientos y archivos de ese hogar. Nunca uses ese espacio para datos reales. `DEMO_DATA_ENABLED=0` desactiva nuevas demostraciones sin impedir eliminar una existente; por defecto está habilitado.
+
+### Subida y verificación en el servidor
+
+Primero genera un respaldo completo de MySQL desde el hosting y conserva también `storage/attachments` si ya contiene archivos. El respaldo JSON financiero no incluye adjuntos ni tasas manuales; no sustituye al respaldo completo de base de datos y almacenamiento.
+
+Sube el código sin sobrescribir `.env` ni `storage`. Si `composer.lock` fue actualizado en el servidor para resolver Symfony Mailer, conserva esa copia y sincronízala con el proyecto antes de reemplazarla. Ejecuta como el usuario propietario del sitio, **no como root**. Si Composer indica permisos incorrectos, un administrador debe corregir la propiedad de los archivos afectados; no uses permisos `777`.
+
+En SSH, ejecuta cada bloque solo si el anterior termina sin errores:
+
+```sh
+cd /home/jodamuover-finanzas/htdocs/finanzas.jodamuover.com
+composer install --no-dev --optimize-autoloader
+composer check-platform-reqs
+```
+
+```sh
+php -l index.php
+find app bin config -type f -name '*.php' -print0 | xargs -0 -n1 php -l
+```
+
+```sh
+php bin/migrate.php
+php bin/check-install.php
+```
+
+El chequeo debe mostrar `[OK]` para Fileinfo, Mbstring y migraciones 007/008. Si una migración falla, detente: los `ALTER TABLE` pueden quedar aplicados parcialmente y no deben repetirse a ciegas.
+
+Para adjuntos, el usuario PHP debe poder crear/escribir `storage/attachments` (directorio `750`, archivos `640`, con propietario/grupo apropiados). Mantén `upload_max_filesize` en al menos `8M` y `post_max_size` en al menos `10M`, como requiere la restauración JSON. Revisa también el límite del servidor web. Si se supera el límite total de POST, PHP puede descartar el formulario completo.
+
+En Apache se bloquea `storage` mediante `.htaccess`. **Nginx no interpreta `.htaccess`**: antes de habilitar subidas, configura con el administrador el bloqueo web de `storage`, `app`, `bin`, `config`, `database`, `vendor`, pruebas, archivos ocultos y manifiestos. Verifica que una URL directa de un archivo almacenado devuelva 403/404 incluso con sesión; la descarga debe pasar exclusivamente por `/attachments/download`.
+
+Con SMTP configurado, conserva una sola tarea diaria como usuario del sitio; también atiende el resumen semanal, no necesita un segundo cron:
+
+```cron
+0 8 * * * cd /home/jodamuover-finanzas/htdocs/finanzas.jodamuover.com && /usr/bin/php bin/send-reminders.php
+```
+
+Confirma la ruta de PHP con `command -v php` y usa el binario 8.3+ correspondiente al sitio. La hora del cron depende del servidor; los períodos se calculan con la zona horaria de cada espacio. Conserva la salida y errores en el sistema de registros del hosting, sin exponerlos por web.
+
+### Prueba funcional con datos ficticios
+
+1. En **Configuración → Crear datos de demostración**, crea el hogar y selecciónalo en Inicio. Sus saldos iniciales tras los movimientos de ejemplo deben ser **4.605.000,00 COP**, **550,00 USD** y **245,00 EUR**; la tarjeta debe adeudar **450.000,00 COP** y la meta acumular **250.000,00 COP**. El saldo COP presupone las tres categorías globales de gasto instaladas. Los gastos/ingresos mensuales dependen de las fechas del mes seleccionado.
+2. Con las tasas demo (USD 4.000; EUR 4.400), los equivalentes deben ser **2.200.000,00 COP** y **1.078.000,00 COP**, sin sumarse a los informes. Cambia la tasa y confirma que no cambian los saldos originales.
+3. Anula la compra demo de dólares: debe devolver 400.000 COP al origen y quitar 100 USD al destino, una sola vez. No debe contarse como ingreso/gasto en el informe.
+4. Crea y archiva una categoría del hogar; confirma que deja de ofrecerse para nuevos movimientos sin borrar el historial. Prueba que no se pueda usar desde una cuenta personal.
+5. Sube y descarga un PDF/imagen de prueba; rechaza un archivo mayor de 5 MB, un tipo no permitido y un sexto adjunto activo. Al eliminar uno, la descarga anterior debe dejar de funcionar. Prueba acceso desde una sesión sin permisos y sin sesión.
+6. Activa recordatorios solo en un espacio de pruebas con correo verificado y SMTP. Ejecuta `php bin/send-reminders.php` dos veces: la segunda no debe repetir avisos ya enviados. Comprueba el período semanal indicado y los vencimientos.
+7. Elimina la demostración y confirma que desaparecen su hogar, cuentas, movimientos y adjuntos, conservando todos los datos de otros espacios. Vuelve a crearla para verificar que no quedan referencias que bloqueen el proceso.
+
+No se han ejecutado estas pruebas PHP/MySQL localmente: requieren el hosting o un entorno de pruebas con PHP 8.3 y MySQL 8.
 
 ## Página pública e indexación
 
@@ -152,6 +253,8 @@ composer install
 composer test
 ```
 
+Las pruebas nuevas de aislamiento de categorías se pueden ejecutar por separado con `composer test -- --filter CategorySpaceTest`.
+
 No instalar dependencias de desarrollo en producción. No hay PHP ni Composer instalados en el equipo de desarrollo de este proyecto; los comandos de sintaxis, migración y verificación deben ejecutarse en el hosting. La suite PHPUnit debe ejecutarse en un entorno de pruebas con dependencias de desarrollo.
 
 ## Configuración de Apache
@@ -165,4 +268,7 @@ El `.htaccess` enruta las solicitudes al controlador frontal y bloquea el acceso
 - Fase 3: código de tarjetas/deudas, informes, verificación/recuperación por correo y gestión de roles implementado; pendiente subir archivos, configurar SMTP, ejecutar la migración y probar en el hosting.
 - Fase 4: configuración financiera por espacio, presupuestos, metas, importación CSV y recordatorios programados implementados; pendiente subir archivos, aplicar la migración y validar en el hosting.
 - Fase 5: panel de flujo de caja, movimientos recurrentes con confirmación manual, exportación mensual CSV/PDF e información financiera en respaldo JSON; pendiente subir archivos, aplicar la migración y validar en el hosting.
+- Fase 6: proyección estimada de caja, simulación de pago de deudas y alertas internas; implementada sin migración nueva, pendiente validación con datos de prueba en el hosting.
+- Fase 7: cuota objetivo de deudas, tendencias, conciliación y restauración aditiva; requiere migración 006 y validación en el hosting.
+- Fase 8: categorías propias, cuentas COP/USD/EUR y tasas manuales, adjuntos privados, correos ampliados, hogar demo y pulido AdminLTE; requiere migraciones 007/008 y pruebas funcionales en el hosting.
 - Página pública en español con metadatos SEO, sitemap y marcado estructurado; áreas de cuenta excluidas del índice.

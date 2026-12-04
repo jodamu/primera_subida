@@ -62,6 +62,29 @@ final class ReportService
             $params['household_id'] = (int) $householdValue;
         }
 
+        return [
+            'year' => (int) $yearValue,
+            'month' => (int) $monthValue,
+            'household_id' => $householdValue === null ? null : (int) $householdValue,
+        ] + $this->aggregatePeriod($scopeSql, $params);
+    }
+
+    public function totalsForSpacePeriod(array $space, string $start, string $end): array
+    {
+        $personal = $space['scope'] === 'personal';
+        $scopeSql = $personal
+            ? 'o.scope = "personal" AND o.owner_user_id = :personal_user_id'
+            : 'o.scope = "household" AND o.household_id = :household_id';
+        $params = ['month_start' => $start, 'month_end' => $end];
+        $params[$personal ? 'personal_user_id' : 'household_id'] = (int) (
+            $personal ? $space['owner_user_id'] : $space['household_id']
+        );
+
+        return $this->aggregatePeriod($scopeSql, $params);
+    }
+
+    private function aggregatePeriod(string $scopeSql, array $params): array
+    {
         $statement = $this->db->prepare(
             'WITH eligible AS (
                 SELECT o.id, o.operation_type, o.effective_date,
@@ -76,16 +99,19 @@ final class ReportService
                 LEFT JOIN (
                     SELECT operation_id, SUM(amount) AS cash_amount
                     FROM movements
+                    WHERE account_id IN (SELECT id FROM accounts WHERE currency = "COP")
                     GROUP BY operation_id
                 ) cash ON cash.operation_id = o.id
                 LEFT JOIN (
                     SELECT operation_id, SUM(amount) AS debt_amount,
                            SUM(interest_amount) AS interest_amount
                     FROM liability_movements
+                    WHERE liability_id IN (SELECT id FROM liabilities WHERE currency = "COP")
                     GROUP BY operation_id
                 ) debt ON debt.operation_id = o.id
                 LEFT JOIN categories c ON c.id = COALESCE(o.category_id, original.category_id)
                 WHERE o.confirmed_at IS NOT NULL
+                  AND (cash.cash_amount IS NOT NULL OR debt.debt_amount IS NOT NULL)
                   AND o.effective_date BETWEEN :month_start AND :month_end
                   AND (' . $scopeSql . ')
              ),
@@ -133,9 +159,6 @@ final class ReportService
         $rows = $statement->fetchAll();
 
         return [
-            'year' => (int) $yearValue,
-            'month' => (int) $monthValue,
-            'household_id' => $householdValue === null ? null : (int) $householdValue,
             'income_total' => $rows ? (string) $rows[0]['income_total'] : '0.00',
             'expense_total' => $rows ? (string) $rows[0]['expense_total'] : '0.00',
             'net_total' => $rows ? (string) $rows[0]['net_total'] : '0.00',
@@ -148,5 +171,68 @@ final class ReportService
                 $rows
             ),
         ];
+    }
+
+    public function trends(int $userId, mixed $householdId = null): array
+    {
+        $currentMonth = new \DateTimeImmutable('first day of this month');
+        $periods = [];
+        $currentTotals = ['income' => 0, 'expense' => 0, 'net' => 0];
+        $previousTotals = ['income' => 0, 'expense' => 0, 'net' => 0];
+
+        for ($offset = 23; $offset >= 0; $offset--) {
+            $date = $currentMonth->modify('-' . $offset . ' months');
+            $report = $this->monthly($userId, $date->format('Y'), $date->format('n'), $householdId);
+            $period = [
+                'year' => (int) $date->format('Y'),
+                'month' => (int) $date->format('n'),
+                'income' => $report['income_total'],
+                'expense' => $report['expense_total'],
+                'net' => $report['net_total'],
+            ];
+            $isCurrentPeriod = $offset < 12;
+            foreach (['income', 'expense', 'net'] as $kind) {
+                $amount = $this->minorUnits($period[$kind]);
+                if ($isCurrentPeriod) {
+                    $currentTotals[$kind] += $amount;
+                } else {
+                    $previousTotals[$kind] += $amount;
+                }
+            }
+            if ($isCurrentPeriod) {
+                $periods[] = $period;
+            }
+        }
+
+        return [
+            'household_id' => $report['household_id'],
+            'periods' => $periods,
+            'current_totals' => $this->formatTotals($currentTotals),
+            'previous_totals' => $this->formatTotals($previousTotals),
+        ];
+    }
+
+    private function minorUnits(string $amount): int
+    {
+        $negative = str_starts_with($amount, '-');
+        $absolute = $negative ? substr($amount, 1) : $amount;
+        [$whole, $fraction] = array_pad(explode('.', $absolute, 2), 2, '00');
+        $minorUnits = ((int) $whole * 100) + (int) str_pad($fraction, 2, '0');
+
+        return $negative ? -$minorUnits : $minorUnits;
+    }
+
+    private function formatTotals(array $totals): array
+    {
+        $formatted = [];
+        foreach ($totals as $kind => $amount) {
+            $absolute = abs($amount);
+            $formatted[$kind] = ($amount < 0 ? '-' : '')
+                . intdiv($absolute, 100)
+                . '.'
+                . str_pad((string) ($absolute % 100), 2, '0', STR_PAD_LEFT);
+        }
+
+        return $formatted;
     }
 }
